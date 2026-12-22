@@ -22,7 +22,24 @@ PALETTES: Dict[str, list] = {
     ],
 }
 
-PRESETS: Dict[str, Dict[str, Any]] = {
+COMMON_DEFAULTS: Dict[str, Any] = {
+    'font_style': 'normal',       # 'normal' | 'italic'
+    'title_bold': True,
+    'tick_bold': False,
+    'show_title': True,
+    'show_panel_letters': True,
+    'show_family_headers': True,
+    'show_axis_labels': True,
+    'show_footnote': True,
+    'show_legend': True,
+    'legend_loc': 'upper right',  # 'upper right', 'upper left', 'lower right', 'lower left', 'best', 'outside top', 'outside right'
+    'legend_frame': True,
+    'legend_bold': False,
+    'legend_ncol': 0,             # 0 = auto
+    'xtick_rotation': 0,
+}
+
+_RAW_PRESETS: Dict[str, Dict[str, Any]] = {
     'Nature / Science Clean': {
         'description': 'Open top/right spines, Arial sans-serif, subtle dashed grid, Okabe-Ito CVD-safe palette & soft family shading.',
         'palette_name': 'Okabe-Ito (CVD-Safe)',
@@ -269,6 +286,10 @@ PRESETS: Dict[str, Dict[str, Any]] = {
         'jv_fwd_alpha': 0.55,
         'fig_bg': '#FFFFFF',
     },
+}
+
+PRESETS: Dict[str, Dict[str, Any]] = {
+    k: {**COMMON_DEFAULTS, **v} for k, v in _RAW_PRESETS.items()
 }
 
 
