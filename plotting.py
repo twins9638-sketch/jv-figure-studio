@@ -844,7 +844,7 @@ def render_chronological_4in1_plotly(
         if len(spans) <= 20 and cfg.get('show_family_headers', True):
             for gname, s_po, e_po in spans:
                 fig.add_annotation(
-                    x=0.5 * (s_po + e_po), y=1.08, xref='x1', yref='y1 domain',
+                    x=0.5 * (s_po + e_po), y=1.08, xref='x', yref='y domain',
                     text=str(gname)[:16], showarrow=False,
                     font=dict(size=max(8, int(cfg.get('header_size', 9.0))), color='#334155'),
                 )
