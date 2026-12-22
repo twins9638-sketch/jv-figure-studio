@@ -731,3 +731,336 @@ def render_rsh_voc_figure(
 
     fig.tight_layout()
     return fig
+
+
+def render_chronological_4in1_plotly(
+    df_all: pd.DataFrame,
+    cfg: Dict[str, Any],
+    show_rev: bool = True,
+    show_fwd: bool = True,
+    rev_color: str = '#FF6B7A',
+    fwd_color: str = '#2EC4B6',
+    marker_size: int = 8,
+    show_group_dividers: bool = True,
+    x_range: Tuple[Optional[float], Optional[float]] = (None, None),
+    y_limits: Optional[Dict[str, Tuple[Optional[float], Optional[float]]]] = None,
+    title: str = 'Chronological 4-in-1 Overview (Earliest → Latest)',
+    show_legend: bool = True,
+    legend_pos: str = 'top right',
+    height: int = 1100,
+):
+    """Render interactive Plotly 4-in-1 chronological dashboard (X = Processing Order 1..N, Y = PCE, Jsc, Voc, FF)."""
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+
+    df = df_all.sort_values('Processing_Order').copy()
+
+    specs = [
+        ('PCE', 'PCE (%)',           'rev_PCE_clean', 'fwd_PCE_clean', '%'),
+        ('Jsc', 'Jsc (mA/cm²)',      'rev_Jsc_clean', 'fwd_Jsc_clean', ' mA/cm²'),
+        ('Voc', 'Voc (V)',           'rev_Voc_clean', 'fwd_Voc_clean', ' V'),
+        ('FF',  'FF (%)',            'rev_FF_clean',  'fwd_FF_clean',  '%'),
+    ]
+
+    fig = make_subplots(
+        rows=4, cols=1,
+        subplot_titles=[s[1] for s in specs],
+        vertical_spacing=0.075,
+        shared_xaxes=False,
+    )
+
+    def make_hover(row, scan_label, col_p, col_v, col_j, col_f):
+        sr = row.get('scan_rate', np.nan)
+        sr_str = f'{sr:.0f} mV/s' if pd.notna(sr) else 'N/A'
+        hi = row.get('HI_pct', np.nan)
+        hi_str = f'{hi:+.1f}%' if pd.notna(hi) else 'N/A'
+        return (
+            f"<b>PO #{int(row['Processing_Order'])} | {row['file']}</b><br>"
+            f"Group: {row['group']} | Cell: {row['cell']}<br>"
+            f"Time: {row.get('time_str', '')} | Scan: {scan_label} ({sr_str})<br>"
+            f"-------------------------<br>"
+            f"PCE: {row[col_p]:.2f}%<br>"
+            f"Jsc: {row[col_j]:.2f} mA/cm²<br>"
+            f"Voc: {row[col_v]:.3f} V<br>"
+            f"FF: {row[col_f]:.2f}%<br>"
+            f"HI: {hi_str}<extra></extra>"
+        )
+
+    x_po = df['Processing_Order'].values
+    rev_hovers = [make_hover(r, 'Reverse', 'rev_PCE_clean', 'rev_Voc_clean', 'rev_Jsc_clean', 'rev_FF_clean') for _, r in df.iterrows()]
+    fwd_hovers = [make_hover(r, 'Forward', 'fwd_PCE_clean', 'fwd_Voc_clean', 'fwd_Jsc_clean', 'fwd_FF_clean') for _, r in df.iterrows()]
+
+    for row_i, (mkey, ylabel, rcol, fcol, _unit) in enumerate(specs, start=1):
+        if show_rev:
+            fig.add_trace(
+                go.Scatter(
+                    x=x_po, y=df[rcol], mode='markers', name='Reverse Scan',
+                    legendgroup='Reverse', showlegend=(row_i == 1),
+                    marker=dict(size=marker_size, color=rev_color, symbol='circle', line=dict(width=1.0, color='#334155')),
+                    customdata=rev_hovers, hovertemplate='%{customdata}',
+                ),
+                row=row_i, col=1,
+            )
+        if show_fwd:
+            fig.add_trace(
+                go.Scatter(
+                    x=x_po, y=df[fcol], mode='markers', name='Forward Scan',
+                    legendgroup='Forward', showlegend=(row_i == 1),
+                    marker=dict(size=marker_size, color=fwd_color, symbol='diamond', line=dict(width=1.0, color='#334155')),
+                    customdata=fwd_hovers, hovertemplate='%{customdata}',
+                ),
+                row=row_i, col=1,
+            )
+
+        yl0, yl1 = (y_limits or {}).get(mkey, (None, None))
+        y_upd = dict(
+            title_text=f'<b>{ylabel}</b>' if cfg.get('bold_labels', True) else ylabel,
+            showgrid=bool(cfg.get('show_grid', True)),
+            gridcolor='#E2E8F0',
+            showline=True, linewidth=float(cfg.get('spine_width', 1.1)), linecolor='#1E293B',
+            mirror=bool(cfg.get('boxed_spines', False)),
+        )
+        if yl0 is not None and yl1 is not None and yl1 > yl0:
+            y_upd['range'] = [yl0, yl1]
+        fig.update_yaxes(row=row_i, col=1, **y_upd)
+
+    # Group boundary lines along Processing Order
+    if show_group_dividers and not df.empty:
+        prev_g = None
+        g_start = None
+        spans = []
+        for _, r in df.iterrows():
+            po = int(r['Processing_Order'])
+            g = r['group']
+            if prev_g is None:
+                prev_g = g; g_start = po
+            elif g != prev_g:
+                spans.append((prev_g, g_start, po - 1))
+                for ri in range(1, 5):
+                    fig.add_vline(x=po - 0.5, line_dash='dot', line_color='#94A3B8', line_width=1.0, row=ri, col=1)
+                prev_g = g; g_start = po
+        if prev_g is not None:
+            spans.append((prev_g, g_start, int(df['Processing_Order'].max())))
+        if len(spans) <= 20 and cfg.get('show_family_headers', True):
+            for gname, s_po, e_po in spans:
+                fig.add_annotation(
+                    x=0.5 * (s_po + e_po), y=1.08, xref='x1', yref='y1 domain',
+                    text=str(gname)[:16], showarrow=False,
+                    font=dict(size=max(8, int(cfg.get('header_size', 9.0))), color='#334155'),
+                )
+
+    max_po = int(df['Processing_Order'].max()) if not df.empty else 1
+    x0 = x_range[0] if x_range[0] is not None else 0.3
+    x1 = x_range[1] if x_range[1] is not None else (max_po + 0.7)
+    for ri in range(1, 5):
+        fig.update_xaxes(
+            title_text='<b>Processing Order (Earliest → Latest)</b>' if (ri == 4 and cfg.get('show_axis_labels', True)) else '',
+            range=[x0, x1],
+            showgrid=bool(cfg.get('show_grid', True)),
+            gridcolor='#F1F5F9',
+            showline=True, linewidth=float(cfg.get('spine_width', 1.1)), linecolor='#1E293B',
+            mirror=bool(cfg.get('boxed_spines', False)),
+            row=ri, col=1,
+        )
+
+    leg_map = {
+        'top right': dict(orientation='h', yanchor='bottom', y=1.03, xanchor='right', x=1.0),
+        'top center': dict(orientation='h', yanchor='bottom', y=1.03, xanchor='center', x=0.5),
+        'top left': dict(orientation='h', yanchor='bottom', y=1.03, xanchor='left', x=0.0),
+        'outside right': dict(orientation='v', yanchor='top', y=1.0, xanchor='left', x=1.02),
+        'bottom center': dict(orientation='h', yanchor='top', y=-0.06, xanchor='center', x=0.5),
+    }
+    fig.update_layout(
+        title=dict(text=f'<b>{title}</b>', x=0.5, font=dict(size=int(cfg.get('title_size', 14)) + 4)) if (title and cfg.get('show_title', True)) else None,
+        plot_bgcolor='#FFFFFF',
+        paper_bgcolor=cfg.get('fig_bg', '#FFFFFF'),
+        font=dict(family=cfg.get('font_family', 'Arial'), size=int(cfg.get('tick_label_size', 10)), color='#111827'),
+        showlegend=show_legend,
+        legend=leg_map.get(legend_pos, leg_map['top right']),
+        height=height,
+        hovermode='closest',
+        margin=dict(t=85, b=55, l=70, r=40),
+    )
+    return fig
+
+
+def render_chronological_4in1_mpl(
+    df_all: pd.DataFrame,
+    cfg: Dict[str, Any],
+    fig_size: Tuple[float, float] = (14.5, 12.5),
+    show_rev: bool = True,
+    show_fwd: bool = True,
+    rev_color: str = '#E11D48',
+    fwd_color: str = '#0D9488',
+    show_group_dividers: bool = True,
+    x_range: Tuple[Optional[float], Optional[float]] = (None, None),
+    y_limits: Optional[Dict[str, Tuple[Optional[float], Optional[float]]]] = None,
+    title: str = 'Chronological Device Parameters (Earliest → Latest)',
+    xlabel: str = 'Processing Order (Earliest → Latest)',
+    show_legend: Optional[bool] = None,
+    legend_loc: Optional[str] = None,
+) -> plt.Figure:
+    """Publication-grade Matplotlib version of the 4-in-1 Chronological Processing Order plot."""
+    apply_rc_style(cfg)
+    weight = 'bold' if cfg.get('bold_labels', True) else 'normal'
+    title_weight = 'bold' if cfg.get('title_bold', True) else 'normal'
+
+    df = df_all.sort_values('Processing_Order').copy()
+    x_po = df['Processing_Order'].values
+    specs = [
+        ('PCE', 'PCE (%)',      'rev_PCE_clean', 'fwd_PCE_clean', 'A'),
+        ('Jsc', 'Jsc (mA/cm²)', 'rev_Jsc_clean', 'fwd_Jsc_clean', 'B'),
+        ('Voc', 'Voc (V)',      'rev_Voc_clean', 'fwd_Voc_clean', 'C'),
+        ('FF',  'FF (%)',       'rev_FF_clean',  'fwd_FF_clean',  'D'),
+    ]
+
+    fig, axes = plt.subplots(4, 1, figsize=fig_size, sharex=True, dpi=150)
+
+    # Identify group spans along Processing Order
+    spans = []
+    if not df.empty:
+        prev_g, s_po = None, None
+        for _, r in df.iterrows():
+            po = int(r['Processing_Order']); g = r['group']
+            if prev_g is None:
+                prev_g, s_po = g, po
+            elif g != prev_g:
+                spans.append((prev_g, s_po, po - 1))
+                prev_g, s_po = g, po
+        if prev_g is not None:
+            spans.append((prev_g, s_po, int(df['Processing_Order'].max())))
+
+    ms = float(cfg.get('point_size', 38))
+    for p_idx, (mkey, ylabel, rcol, fcol, plbl) in enumerate(specs):
+        ax = axes[p_idx]
+        style_axis_frame(ax, cfg, minor_x=True, minor_y=True)
+
+        if show_group_dividers and len(spans) > 1:
+            for si, (gname, s_po, e_po) in enumerate(spans):
+                if si > 0:
+                    ax.axvline(s_po - 0.5, color='#94A3B8', linestyle=':', linewidth=0.9, alpha=0.85, zorder=1)
+                if p_idx == 0 and cfg.get('show_family_headers', True) and len(spans) <= 22:
+                    ax.text(
+                        0.5 * (s_po + e_po), 1.03, str(gname)[:14],
+                        transform=ax.get_xaxis_transform(), ha='center', va='bottom',
+                        fontsize=max(6.8, float(cfg.get('header_size', 8.5)) - 0.8),
+                        rotation=20 if len(spans) > 10 else 0,
+                        fontweight='bold', color='#334155',
+                    )
+
+        if show_rev:
+            ax.scatter(x_po, df[rcol], color=rev_color, marker='o', s=ms, edgecolors='white', linewidths=0.6, alpha=0.9, label='Reverse Scan', zorder=4)
+        if show_fwd:
+            ax.scatter(x_po, df[fcol], color=fwd_color, marker='D', s=ms * 0.85, edgecolors='white', linewidths=0.6, alpha=0.85, label='Forward Scan', zorder=4)
+
+        yl0, yl1 = (y_limits or {}).get(mkey, (None, None))
+        if yl0 is not None or yl1 is not None:
+            cy0, cy1 = ax.get_ylim()
+            ax.set_ylim(yl0 if yl0 is not None else cy0, yl1 if yl1 is not None else cy1)
+
+        if cfg.get('show_axis_labels', True):
+            ax.set_ylabel(ylabel, fontsize=float(cfg.get('axis_label_size', 11.5)), fontweight=weight)
+        if cfg.get('show_panel_letters', True):
+            ax.text(-0.055, 1.04, plbl, transform=ax.transAxes, fontsize=float(cfg.get('title_size', 14.0)), fontweight='bold', va='top')
+
+    max_po = int(df['Processing_Order'].max()) if not df.empty else 1
+    x0 = x_range[0] if x_range[0] is not None else 0.3
+    x1 = x_range[1] if x_range[1] is not None else (max_po + 0.7)
+    axes[-1].set_xlim(x0, x1)
+    if xlabel and cfg.get('show_axis_labels', True):
+        axes[-1].set_xlabel(xlabel, fontsize=float(cfg.get('axis_label_size', 11.5)), fontweight=weight, labelpad=8)
+
+    use_leg = cfg.get('show_legend', True) if show_legend is None else show_legend
+    if use_leg and (show_rev or show_fwd):
+        place_legend(
+            axes[0],
+            loc=legend_loc if legend_loc is not None else cfg.get('legend_loc', 'upper right'),
+            fontsize=float(cfg.get('legend_size', 8.5)),
+            frameon=bool(cfg.get('legend_frame', True)),
+            bold=bool(cfg.get('legend_bold', False)),
+            ncol=2 if (legend_loc == 'outside top') else 1,
+        )
+
+    if title and cfg.get('show_title', True):
+        fig.suptitle(title, fontsize=float(cfg.get('title_size', 14.0)), fontweight=title_weight, y=0.992)
+
+    fig.tight_layout(rect=[0.015, 0.01, 0.995, 0.94])
+    return fig
+
+
+def render_po_jv_overlay(
+    records: List[Dict[str, Any]],
+    po_numbers: List[int],
+    cfg: Dict[str, Any],
+    fig_size: Tuple[float, float] = (9.2, 5.8),
+    title: str = 'J-V Curves by Processing Order',
+    xlabel: str = 'Voltage (V)',
+    ylabel: str = 'Current Density (mA/cm²)',
+    show_forward: bool = True,
+    show_mpp: bool = True,
+    xlim: Tuple[Optional[float], Optional[float]] = (-0.1, 1.3),
+    ylim: Tuple[Optional[float], Optional[float]] = (-2.0, 28.0),
+    show_legend: Optional[bool] = None,
+    legend_loc: Optional[str] = None,
+    legend_frame: Optional[bool] = None,
+) -> plt.Figure:
+    """Overlay individual J-V curves by Processing Order numbers (with gold MPP star markers like Script 2)."""
+    apply_rc_style(cfg)
+    weight = 'bold' if cfg.get('bold_labels', True) else 'normal'
+    title_weight = 'bold' if cfg.get('title_bold', True) else 'normal'
+
+    fig, ax = plt.subplots(figsize=fig_size, dpi=150)
+    style_axis_frame(ax, cfg, minor_x=True, minor_y=True)
+
+    rec_by_po = {int(r['processing_order']): r for r in records}
+    colors = plt.cm.tab20(np.linspace(0, 1, max(len(po_numbers), 1)))
+    lw = float(cfg.get('jv_lw', 2.0))
+
+    for ci, po in enumerate(po_numbers):
+        r = rec_by_po.get(po)
+        if r is None:
+            continue
+        c = colors[ci % len(colors)]
+        sr = r.get('scan_rate', np.nan)
+        sr_s = f' | {sr:.0f} mV/s' if pd.notna(sr) else ''
+        lbl = f"PO {po} | {r['group']} {r['cell']} (R {r['rev']['PCE']:.2f}%){sr_s}"
+        ax.plot(r['rev_V'], r['rev_J'], '-', color=c, lw=lw, label=lbl)
+        if show_forward:
+            ax.plot(r['fwd_V'], r['fwd_J'], '--', color=c, lw=max(1.0, lw * 0.6), alpha=float(cfg.get('jv_fwd_alpha', 0.6)))
+        if show_mpp:
+            rv, rj = r['rev_V'], r['rev_J']
+            mask = (rv > 0) & (rj > 0)
+            if np.any(mask):
+                p = rv[mask] * rj[mask]
+                k = int(np.argmax(p))
+                ax.scatter([rv[mask][k]], [rj[mask][k]], marker='*', s=130, color='gold', edgecolor='black', linewidth=0.7, zorder=10)
+
+    ax.axhline(0, color='#334155', lw=0.8)
+    ax.axvline(0, color='#334155', lw=0.8)
+    if xlim[0] is not None or xlim[1] is not None:
+        cx0, cx1 = ax.get_xlim()
+        ax.set_xlim(xlim[0] if xlim[0] is not None else cx0, xlim[1] if xlim[1] is not None else cx1)
+    if ylim[0] is not None or ylim[1] is not None:
+        cy0, cy1 = ax.get_ylim()
+        ax.set_ylim(ylim[0] if ylim[0] is not None else cy0, ylim[1] if ylim[1] is not None else cy1)
+
+    if cfg.get('show_axis_labels', True):
+        ax.set_xlabel(xlabel, fontsize=float(cfg.get('axis_label_size', 11.5)), fontweight=weight)
+        ax.set_ylabel(ylabel, fontsize=float(cfg.get('axis_label_size', 11.5)), fontweight=weight)
+    if title and cfg.get('show_title', True):
+        ax.set_title(title, fontsize=float(cfg.get('title_size', 13.5)), fontweight=title_weight, pad=10)
+
+    use_leg = cfg.get('show_legend', True) if show_legend is None else show_legend
+    if use_leg:
+        place_legend(
+            ax,
+            loc=legend_loc if legend_loc is not None else 'outside right',
+            fontsize=float(cfg.get('legend_size', 8.2)),
+            frameon=cfg.get('legend_frame', True) if legend_frame is None else legend_frame,
+            bold=bool(cfg.get('legend_bold', False)),
+            ncol=1,
+        )
+
+    fig.tight_layout()
+    return fig
+

@@ -1,4 +1,4 @@
-"""JV Figure Studio — 24/7 Cloud & Local Publication-Grade J-V / Boxplot Style Editor."""
+"""JV Figure Studio — 24/7 Cloud & Local Publication-Grade J-V / Boxplot / Chronological 4-in-1 Studio."""
 import io
 import os
 import json
@@ -13,6 +13,8 @@ from jv_parser import (
     load_folder_dataset,
     load_uploaded_files,
     apply_keyword_rules,
+    apply_po_groups,
+    parse_po_selection,
     apply_clean_filters,
 )
 from presets import PRESETS, PALETTES, COMMON_DEFAULTS
@@ -23,7 +25,15 @@ from plotting import (
     render_champion_jv_figure,
     render_all_jv_grid_figure,
     render_rsh_voc_figure,
+    render_chronological_4in1_plotly,
+    render_chronological_4in1_mpl,
+    render_po_jv_overlay,
     fig_to_bytes,
+)
+from exporters import (
+    generate_origin_wide_excel,
+    generate_veusz_vsz_boxplot,
+    generate_veusz_vsz_jv,
 )
 
 DEFAULT_LOCAL_FOLDER = r'g:\내 드라이브\2026\261218 perovskite module test'
@@ -270,37 +280,37 @@ with st.sidebar:
     with st.expander('7. 내보내기 해상도 (DPI)', expanded=False):
         export_dpi = st.select_slider('PNG 해상도 (DPI)', options=[150, 300, 600], value=300)
 
-# Welcome guide when no files uploaded yet
 if df_loaded.empty:
-    st.markdown('## 📊 JV Figure Studio — 24/7 Publication J-V & Boxplot Editor')
+    st.markdown('## 📊 JV Figure Studio — 24/7 Publication J-V, Boxplot & Chronological 4-in-1 Studio')
     st.markdown(
         """
         왼쪽 사이드바에서 **J-V 측정 파일(`.csv`, `.xlsx`, `.xls`) 여러 개** 또는 **폴더를 압축한 `.zip` 파일**을 드래그해 올려주세요!
 
-        ### 주요 기능
-        1. **자동 이름 분석 & 키워드 카테고리 지정**: 파일명 자동 분류 또는 `"특정 키워드 포함 → 원하는 카테고리명"` 규칙표 직접 지정.
-        2. **6종 논문/저널 내장 프리셋 + 완전 커스터마이즈**: 모든 그래프(PCE·Jsc·Voc·FF·J-V·Rsh–Voc)의 **글꼴·글자체(Bold/Italic)·텍스트 유무·범례(Legend) ON/OFF 및 위치·X/Y 축 범위(Axis Range)**를 자유롭게 조정.
-        3. **고해상도 벡터 내보내기**: 300/600 dpi **PNG**, PPT/Illustrator/Inkscape 편집용 **SVG**, 투고용 **PDF**, 통합 **Excel/CSV**.
+        ### 지원 기능
+        1. **🕒 측정순서 전체 4-in-1 대시보드 (Processing Order 1 → N)**: 가장 먼저 측정한 파일(좌)부터 나중 측정(우)까지 PCE·Jsc·Voc·FF를 Reverse/Forward 동시 표시 (Plotly 호버 HTML + 논문용 Matplotlib).
+        2. **📦 4패널 박스플롯 + 📈 J-V 오버레이(그룹/PO 번호 기반) + Rsh–Voc 션트 진단**: 파일명 자동 분류, 키워드 매핑, Processing Order 범위 그룹핑(`1-5, 6-10`, `(5,5,5)`) 모두 지원.
+        3. **6종 논문 프리셋 & 완전 커스터마이즈**: 모든 그래프의 글꼴·글자체·범례 위치/유무·축 범위 실시간 편집.
+        4. **원클릭 내보내기**: 300/600 dpi **PNG**, 편집 가능 **SVG**, 투고용 **PDF**, 인터랙티브 **HTML**, **OriginPro/Veusz용 Wide Excel (`.xlsx`)**, 네이티브 **Veusz 프로젝트(`.vsz`)**.
         """
     )
     st.stop()
 
 # ==============================================================================
-# CATEGORY CLASSIFICATION PANEL
+# CATEGORY CLASSIFICATION PANEL (Auto / Keyword Rules / PO Ranges)
 # ==============================================================================
-st.success(f'✅ 총 **{len(df_loaded)}개 픽셀** (자동 인식 {len(auto_groups)}개 그룹) 로드 완료')
+st.success(f'✅ 총 **{len(df_loaded)}개 픽셀** (Processing Order `1 ~ {int(df_loaded["Processing_Order"].max())}`, 자동 인식 {len(auto_groups)}개 그룹) 로드 완료')
 
-with st.expander('🏷️ 파일 분류 방식 (자동 분석 vs 키워드 → 카테고리 직접 지정) & 스캔 필터', expanded=False):
-    cm1, cm2, cm3 = st.columns([1.4, 1.0, 1.0])
+with st.expander('🏷️ 파일 분류 방식 (자동 분석 / 키워드 지정 / PO 번호 그룹핑) & 스캔 필터', expanded=False):
+    cm1, cm2, cm3 = st.columns([1.8, 0.9, 1.1])
     with cm1:
         class_mode = st.radio(
             '카테고리 분류 방식',
-            ['🤖 파일명 자동 분석 (Auto)', '✍️ 키워드 → 카테고리 직접 지정'],
+            ['🤖 파일명 자동 분석', '✍️ 키워드 → 카테고리 지정', '🔢 PO 번호 범위 그룹핑 (1-5, 6-10)'],
             index=0,
             horizontal=True,
         )
     with cm2:
-        scan_choice = st.selectbox('스캔 방향', ['Reverse', 'Forward'], index=0)
+        scan_choice = st.selectbox('박스플롯 스캔 방향', ['Reverse', 'Forward'], index=0)
     with cm3:
         clamp_shorted = st.checkbox('쇼트(Jsc≤0)→0 보정', value=True)
         omit_ff100 = st.checkbox('드롭아웃(FF>100%) 제외', value=True)
@@ -309,7 +319,7 @@ with st.expander('🏷️ 파일 분류 방식 (자동 분석 vs 키워드 → �
     if class_mode.startswith('✍️'):
         st.caption(
             '💡 **포함 키워드**가 파일명/경로에 들어 있으면 지정한 **카테고리명**으로 묶입니다. '
-            '위→아래 첫 일치 규칙 적용, **쉼표(`,`) = AND 조건** *(예: `Biedot, 12mg, 1.5k` → `BiEDOT Opt`)*.'
+            '위→아래 첫 일치 적용, **쉼표(`,`) = AND 조건** *(예: `Biedot, 12mg, 1.5k` → `BiEDOT Opt`)*.'
         )
         btn_c1, btn_c2 = st.columns([1.2, 1.8])
         with btn_c1:
@@ -320,7 +330,7 @@ with st.expander('🏷️ 파일 분류 방식 (자동 분석 vs 키워드 → �
                 ]
                 st.rerun()
         with btn_c2:
-            only_matched = st.checkbox('규칙에 매칭된 파일만 그래프에 포함 (나머지 자동 제외)', value=False)
+            only_matched = st.checkbox('규칙에 매칭된 파일만 포함 (나머지 자동 제외)', value=False)
 
         rules_in_df = pd.DataFrame(st.session_state['keyword_rules'] or [{'keyword': '', 'category': '', 'family': ''}])
         for req_col in ('keyword', 'category', 'family'):
@@ -343,28 +353,32 @@ with st.expander('🏷️ 파일 분류 방식 (자동 분석 vs 키워드 → �
         st.session_state['keyword_rules'] = active_rules
 
         df_classified, records_classified, ordered_groups_all = apply_keyword_rules(
-            df_loaded,
-            records_loaded,
-            rules=active_rules,
-            keep_unmatched=not only_matched,
+            df_loaded, records_loaded, rules=active_rules, keep_unmatched=not only_matched,
         )
-
         if not df_classified.empty:
             prev_df = (
                 df_classified.groupby(['group', 'family'], sort=False)
-                .agg(파일수=('file', 'count'), 예시파일=('file', 'first'))
+                .agg(파일수=('file', 'count'), PO범위=('Processing_Order', lambda s: f'{int(s.min())}~{int(s.max())}'), 예시파일=('file', 'first'))
                 .reset_index()
                 .rename(columns={'group': '인식된 카테고리', 'family': '색상 패밀리'})
             )
-            st.markdown('**🔎 매칭 결과 미리보기**')
             st.dataframe(prev_df, hide_index=True, use_container_width=True)
+
+    elif class_mode.startswith('🔢'):
+        st.caption(
+            '💡 기존 3번 스크립트와 동일한 문법입니다: 범위 `1-5, 6-10`, 개수 `1(5), 6(5)`, 순차 `(5,5,5)`, 또는 이름 지정 `Ref:1-5, Opt:6-10`'
+        )
+        max_po = int(df_loaded['Processing_Order'].max())
+        default_po_expr = f'1-{min(5, max_po)}, {min(6, max_po)}-{min(10, max_po)}' if max_po > 5 else f'1-{max_po}'
+        po_expr = st.text_input('Processing Order 그룹 식 입력', value=default_po_expr)
+        df_classified, records_classified, ordered_groups_all = apply_po_groups(df_loaded, records_loaded, po_expr)
     else:
         df_classified = df_loaded.copy()
         records_classified = records_loaded
         ordered_groups_all = list(auto_groups)
 
     if df_classified.empty or not ordered_groups_all:
-        st.warning('매칭된 파일이 없습니다. 키워드를 확인하거나 "나머지 자동 제외"를 해제해 주세요.')
+        st.warning('매칭된 데이터가 없습니다. 규칙이나 PO 범위를 확인해 주세요.')
         st.stop()
 
     st.divider()
@@ -386,7 +400,7 @@ with st.expander('🏷️ 파일 분류 방식 (자동 분석 vs 키워드 → �
             default_selected = [g for g in ordered_groups_all if g.lower().startswith(('ref ptaa', 'sam '))]
 
     selected_groups = st.multiselect(
-        '그래프에 포함할 카테고리 & X축 순서 (왼쪽→오른쪽)',
+        '박스플롯 / J-V에 포함할 카테고리 & X축 순서 (왼쪽→오른쪽)',
         options=ordered_groups_all,
         default=default_selected,
     )
@@ -434,6 +448,24 @@ df_clean = apply_clean_filters(
     drop_dead_pixels=drop_dead,
 )
 
+# Also prepare clean Rev & Fwd columns on full chronological df_classified for Tab 1 (4-in-1)
+df_po = df_classified.sort_values('Processing_Order').copy()
+for sk in ('rev', 'fwd'):
+    p = df_po[f'{sk}_PCE_raw'].astype(float).copy()
+    j = df_po[f'{sk}_Jsc_raw'].astype(float).copy()
+    v = df_po[f'{sk}_Voc_raw'].astype(float).copy()
+    f = df_po[f'{sk}_FF_raw'].astype(float).copy()
+    if clamp_shorted:
+        m = j <= 0.0
+        p[m] = 0.0; j[m] = 0.0; v[m] = 0.0; f[m] = 0.0
+    if omit_ff100:
+        bf = f > 100.0
+        j[bf] = np.nan; f[bf] = np.nan
+    df_po[f'{sk}_PCE_clean'] = p
+    df_po[f'{sk}_Jsc_clean'] = j
+    df_po[f'{sk}_Voc_clean'] = v
+    df_po[f'{sk}_FF_clean'] = f
+
 default_group_labels: Dict[str, str] = {}
 for g in selected_groups:
     n_pix = int((df_clean['group'] == g).sum())
@@ -446,18 +478,172 @@ for g in selected_groups:
         default_group_labels[g] = g
 
 # ==============================================================================
-# MAIN TABS
+# MAIN TABS (4 TABS)
 # ==============================================================================
-tab1, tab2, tab3 = st.tabs([
+tab_po, tab_bp, tab_jv, tab_tbl = st.tabs([
+    '🕒 측정순서 전체 (PO 4-in-1)',
     '📦 4-Panel Box Plot (PCE · Jsc · Voc · FF)',
     '📈 J-V Curves & Shunt Diagnostics',
-    '📋 Summary Table & Export',
+    '📋 Summary · Excel · Veusz (.vsz)',
 ])
 
 # ------------------------------------------------------------------------------
-# TAB 1: 4-PANEL BOX PLOT
+# TAB 1: CHRONOLOGICAL 4-IN-1 PROCESSING ORDER OVERVIEW (Script 2 upgrade!)
 # ------------------------------------------------------------------------------
-with tab1:
+with tab_po:
+    po_c1, po_c2, po_c3, po_c4 = st.columns([1.4, 1.0, 1.0, 1.2])
+    with po_c1:
+        po_engine = st.radio(
+            '렌더링 방식',
+            ['🌐 인터랙티브 Plotly (호버+HTML)', '🖨️ 논문용 Matplotlib (PNG·SVG·PDF)'],
+            index=0,
+            horizontal=True,
+        )
+    with po_c2:
+        po_show_rev = st.checkbox('Reverse 표시', value=True, key='po_rev')
+        po_show_fwd = st.checkbox('Forward 표시', value=True, key='po_fwd')
+    with po_c3:
+        po_only_sel = st.checkbox('선택 그룹만 보기 (체크 해제=전체 파일)', value=False, key='po_only_sel')
+        po_use_filter = st.checkbox('이상치 범위 필터 (Voc 0.3~1.3, FF 20~90)', value=False, key='po_rng_filt')
+    with po_c4:
+        po_show_div = st.checkbox('그룹 경계 점선/헤더 표시', value=True, key='po_div')
+        po_show_leg = st.checkbox('범례 표시', value=bool(cfg.get('show_legend', True)), key='po_leg')
+
+    df_po_view = df_po[df_po['group'].isin(selected_groups)].copy() if po_only_sel else df_po.copy()
+    if po_use_filter and not df_po_view.empty:
+        mask_f = (
+            (df_po_view['rev_Voc_clean'] >= 0.3) & (df_po_view['rev_Voc_clean'] <= 1.3) &
+            (df_po_view['rev_FF_clean'] > 20.0) & (df_po_view['rev_FF_clean'] < 90.0) &
+            (df_po_view['rev_Jsc_clean'] >= 0.0) & (df_po_view['rev_Jsc_clean'] <= 30.0)
+        )
+        df_po_view = df_po_view[mask_f].copy()
+
+    with st.expander('📏 축 범위(PO / PCE / Jsc / Voc / FF) · 색상 · 범례 위치 · 제목 편집', expanded=False):
+        pc1, pc2, pc3, pc4 = st.columns(4)
+        with pc1:
+            po_xmin_s = st.text_input('X min (PO #)', value='', placeholder='auto (1)', key='po_xmin')
+            po_xmax_s = st.text_input('X max (PO #)', value='', placeholder='auto (N)', key='po_xmax')
+        with pc2:
+            po_rev_col = st.color_picker('Reverse 색상', value='#FF6B7A', key='po_rcol')
+            po_fwd_col = st.color_picker('Forward 색상', value='#2EC4B6', key='po_fcol')
+        with pc3:
+            if po_engine.startswith('🌐'):
+                po_leg_pos = st.selectbox('범례 위치 (Plotly)', ['top right', 'top center', 'top left', 'outside right', 'bottom center'], index=0)
+                po_height = st.slider('대시보드 높이 (px)', 700, 1800, 1050, 50)
+            else:
+                po_leg_loc_m = st.selectbox('범례 위치 (Matplotlib)', LEGEND_LOCATIONS, index=0, key='po_mloc')
+                po_mw = st.number_input('가로 (inch)', 8.0, 24.0, 14.5, 0.5, key='po_mw')
+                po_mh = st.number_input('세로 (inch)', 6.0, 20.0, 12.0, 0.5, key='po_mh')
+        with pc4:
+            po_title = st.text_input('대시보드 제목', value='Chronological 4-in-1 Overview (Earliest → Latest)', key='po_title')
+            po_msize = st.slider('마커 크기 (Plotly)', 4, 16, 8, 1)
+
+        st.markdown('**4패널 Y축 범위 (비워두면 자동)**')
+        po_ylims: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
+        pyc = st.columns(4)
+        for yi, mk in enumerate(['PCE', 'Jsc', 'Voc', 'FF']):
+            with pyc[yi]:
+                y0_s = st.text_input(f'{mk} min', value='', placeholder='auto', key=f'po_y0_{mk}')
+                y1_s = st.text_input(f'{mk} max', value='', placeholder='auto', key=f'po_y1_{mk}')
+                po_ylims[mk] = (parse_opt_float(y0_s), parse_opt_float(y1_s))
+
+    if df_po_view.empty:
+        st.warning('필터 적용 후 표시할 데이터가 없습니다. 이상치 범위 필터를 해제해 보세요.')
+    else:
+        po_xr = (parse_opt_float(po_xmin_s), parse_opt_float(po_xmax_s))
+        if po_engine.startswith('🌐'):
+            pfig = render_chronological_4in1_plotly(
+                df_all=df_po_view,
+                cfg=cfg,
+                show_rev=po_show_rev,
+                show_fwd=po_show_fwd,
+                rev_color=po_rev_col,
+                fwd_color=po_fwd_col,
+                marker_size=int(po_msize),
+                show_group_dividers=po_show_div,
+                x_range=po_xr,
+                y_limits=po_ylims,
+                title=po_title,
+                show_legend=po_show_leg,
+                legend_pos=po_leg_pos,
+                height=int(po_height),
+            )
+            st.plotly_chart(pfig, use_container_width=True)
+            html_bytes = pfig.to_html(include_plotlyjs='cdn', full_html=True).encode('utf-8')
+            st.download_button(
+                '⬇️ 인터랙티브 4-in-1 HTML 대시보드 다운로드 (기존 2번 스크립트 스타일)',
+                data=html_bytes,
+                file_name='Solar_Cell_4in1_Chronological_Dashboard.html',
+                mime='text/html',
+                use_container_width=True,
+            )
+        else:
+            mfig = render_chronological_4in1_mpl(
+                df_all=df_po_view,
+                cfg=cfg,
+                fig_size=(float(po_mw), float(po_mh)),
+                show_rev=po_show_rev,
+                show_fwd=po_show_fwd,
+                rev_color=po_rev_col,
+                fwd_color=po_fwd_col,
+                show_group_dividers=po_show_div,
+                x_range=po_xr,
+                y_limits=po_ylims,
+                title=po_title,
+                show_legend=po_show_leg,
+                legend_loc=po_leg_loc_m,
+            )
+            st.pyplot(mfig, use_container_width=True)
+            md1, md2, md3 = st.columns(3)
+            with md1:
+                st.download_button(f'⬇️ PNG ({export_dpi} dpi)', fig_to_bytes(mfig, 'png', export_dpi), 'chronological_4in1.png', 'image/png', use_container_width=True)
+            with md2:
+                st.download_button('⬇️ SVG (편집용)', fig_to_bytes(mfig, 'svg', export_dpi), 'chronological_4in1.svg', 'image/svg+xml', use_container_width=True)
+            with md3:
+                st.download_button('⬇️ PDF (투고용)', fig_to_bytes(mfig, 'pdf', export_dpi), 'chronological_4in1.pdf', 'application/pdf', use_container_width=True)
+            plt.close(mfig)
+
+    # Quick PO-based J-V Overlay right below (just like Script 2 console input!)
+    st.divider()
+    with st.expander('🔍 Processing Order 번호로 J-V 곡선 바로 겹쳐보기 (예: 1-5, 8, 12~15)', expanded=False):
+        poj1, poj2, poj3, poj4 = st.columns([2.0, 1.0, 1.0, 1.0])
+        with poj1:
+            po_input_txt = st.text_input('PO 번호/범위 입력', value='1-5', key='po_jv_txt')
+        with poj2:
+            po_jv_fwd = st.checkbox('Forward 점선', value=True, key='po_jv_fwd')
+            po_jv_mpp = st.checkbox('MPP 별표(★)', value=True, key='po_jv_mpp')
+        with poj3:
+            po_jv_x0 = st.text_input('V min', value='-0.1', key='po_jv_x0')
+            po_jv_x1 = st.text_input('V max', value='1.3', key='po_jv_x1')
+        with poj4:
+            po_jv_y0 = st.text_input('J min', value='-2.0', key='po_jv_y0')
+            po_jv_y1 = st.text_input('J max', value='28.0', key='po_jv_y1')
+
+        po_nums = parse_po_selection(po_input_txt)
+        if po_nums:
+            fig_po_jv = render_po_jv_overlay(
+                records=records_classified,
+                po_numbers=po_nums,
+                cfg=cfg,
+                show_forward=po_jv_fwd,
+                show_mpp=po_jv_mpp,
+                xlim=(parse_opt_float(po_jv_x0), parse_opt_float(po_jv_x1)),
+                ylim=(parse_opt_float(po_jv_y0), parse_opt_float(po_jv_y1)),
+            )
+            st.pyplot(fig_po_jv, use_container_width=True)
+            pj1, pj2, pj3 = st.columns(3)
+            with pj1:
+                st.download_button(f'⬇️ PNG ({export_dpi} dpi)', fig_to_bytes(fig_po_jv, 'png', export_dpi), 'po_jv_overlay.png', 'image/png', use_container_width=True)
+            with pj2:
+                st.download_button('⬇️ SVG', fig_to_bytes(fig_po_jv, 'svg', export_dpi), 'po_jv_overlay.svg', 'image/svg+xml', use_container_width=True)
+            with pj3:
+                st.download_button('⬇️ PDF', fig_to_bytes(fig_po_jv, 'pdf', export_dpi), 'po_jv_overlay.pdf', 'application/pdf', use_container_width=True)
+            plt.close(fig_po_jv)
+
+# ------------------------------------------------------------------------------
+# TAB 2: 4-PANEL BOX PLOT
+# ------------------------------------------------------------------------------
+with tab_bp:
     c_top1, c_top2, c_top3, c_top4 = st.columns([1.2, 1.0, 1.0, 1.2])
     with c_top1:
         default_layout = '2x2' if len(selected_groups) <= 6 else '4x1'
@@ -477,7 +663,6 @@ with tab1:
         callout_mode = {'패밀리별 최고만': 'best_per_family', '모든 그룹 표시': 'all', '숨김': 'none'}[callout_opt]
 
     with st.expander('📏 축 범위(Axis Range) · 범례(Legend) 위치/유무 · 제목/라벨 편집', expanded=False):
-        # Row 1: Boxplot Legend override
         bl1, bl2, bl3, bl4 = st.columns([1.0, 1.2, 1.2, 1.0])
         with bl1:
             bp_show_leg = st.checkbox('박스플롯 범례 표시', value=bool(cfg.get('show_legend', True)), key='bp_show_leg')
@@ -507,7 +692,6 @@ with tab1:
             bp_x_pad = st.slider('X축 좌우 여백', 0.35, 1.20, 0.58, 0.05)
 
         st.divider()
-        # Row 2: Axis ranges & scales for PCE, Jsc, Voc, FF
         st.markdown('**PCE · Jsc · Voc · FF 개별 Y축 범위 & 스케일 (비워두면 자동)**')
         y_labels: Dict[str, str] = {}
         y_limits: Dict[str, Any] = {}
@@ -522,7 +706,6 @@ with tab1:
                 y_limits[mk] = (parse_opt_float(ymin_s), parse_opt_float(ymax_s))
 
         st.divider()
-        # Row 3: Titles & Footnote
         ct1, ct2 = st.columns(2)
         with ct1:
             bp_title = st.text_input('그래프 전체 제목', value=f'Device Performance Distribution ({scan_choice} Scan)')
@@ -572,37 +755,27 @@ with tab1:
     )
     st.pyplot(fig_bp, use_container_width=True)
 
-    d1, d2, d3 = st.columns(3)
+    d1, d2, d3, d4 = st.columns(4)
     with d1:
-        st.download_button(
-            f'⬇️ PNG ({export_dpi} dpi)',
-            data=fig_to_bytes(fig_bp, 'png', dpi=export_dpi),
-            file_name=f'boxplot_{scan_key}_{export_dpi}dpi.png',
-            mime='image/png',
-            use_container_width=True,
-        )
+        st.download_button(f'⬇️ PNG ({export_dpi} dpi)', fig_to_bytes(fig_bp, 'png', export_dpi), f'boxplot_{scan_key}_{export_dpi}dpi.png', 'image/png', use_container_width=True)
     with d2:
-        st.download_button(
-            '⬇️ SVG 벡터 (PPT/Illustrator/Inkscape 편집)',
-            data=fig_to_bytes(fig_bp, 'svg', dpi=export_dpi),
-            file_name=f'boxplot_{scan_key}.svg',
-            mime='image/svg+xml',
-            use_container_width=True,
-        )
+        st.download_button('⬇️ SVG (PPT/Illustrator)', fig_to_bytes(fig_bp, 'svg', export_dpi), f'boxplot_{scan_key}.svg', 'image/svg+xml', use_container_width=True)
     with d3:
+        st.download_button('⬇️ PDF (논문 투고용)', fig_to_bytes(fig_bp, 'pdf', export_dpi), f'boxplot_{scan_key}.pdf', 'application/pdf', use_container_width=True)
+    with d4:
         st.download_button(
-            '⬇️ PDF 벡터 (논문 투고용)',
-            data=fig_to_bytes(fig_bp, 'pdf', dpi=export_dpi),
-            file_name=f'boxplot_{scan_key}.pdf',
-            mime='application/pdf',
+            '⬇️ Veusz 프로젝트 (.vsz)',
+            generate_veusz_vsz_boxplot(df_clean, selected_groups, family_map, family_colors, cfg),
+            f'boxplot_{scan_key}.vsz',
+            'text/plain',
             use_container_width=True,
         )
     plt.close(fig_bp)
 
 # ------------------------------------------------------------------------------
-# TAB 2: J-V CURVES & SHUNT DIAGNOSTICS
+# TAB 3: J-V CURVES & SHUNT DIAGNOSTICS
 # ------------------------------------------------------------------------------
-with tab2:
+with tab_jv:
     jv_mode = st.radio(
         '그래프 종류',
         ['Champion J-V 비교', '선택 그룹 전체 픽셀 J-V 그리드', 'Rsh vs Voc 션트 진단'],
@@ -625,10 +798,10 @@ with tab2:
             ja1, ja2, ja3, ja4 = st.columns(4)
             with ja1:
                 jv_xmin_s = st.text_input('X min (V)', value='-0.10', key='jv_xmin')
-                jv_xmax_s = st.text_input('X max (V)', value='1.18', key='jv_xmax')
+                jv_xmax_s = st.text_input('X max (V)', value='1.25', key='jv_xmax')
             with ja2:
                 jv_ymin_s = st.text_input('Y min (mA/cm²)', value='-3.0', key='jv_ymin')
-                jv_ymax_s = st.text_input('Y max (mA/cm²)', value='26.5', key='jv_ymax')
+                jv_ymax_s = st.text_input('Y max (mA/cm²)', value='28.0', key='jv_ymax')
             with ja3:
                 jv_show_leg = st.checkbox('범례 표시', value=bool(cfg.get('show_legend', True)), key='jv_show_leg')
                 cur_jloc = cfg.get('legend_loc', 'upper right')
@@ -671,13 +844,21 @@ with tab2:
                 show_scan_note=show_scan_note,
             )
             st.pyplot(fig_jv, use_container_width=True)
-            e1, e2, e3 = st.columns(3)
+            e1, e2, e3, e4 = st.columns(4)
             with e1:
                 st.download_button(f'⬇️ PNG ({export_dpi} dpi)', fig_to_bytes(fig_jv, 'png', export_dpi), 'champion_jv.png', 'image/png', use_container_width=True)
             with e2:
                 st.download_button('⬇️ SVG (편집용)', fig_to_bytes(fig_jv, 'svg', export_dpi), 'champion_jv.svg', 'image/svg+xml', use_container_width=True)
             with e3:
                 st.download_button('⬇️ PDF (투고용)', fig_to_bytes(fig_jv, 'pdf', export_dpi), 'champion_jv.pdf', 'application/pdf', use_container_width=True)
+            with e4:
+                st.download_button(
+                    '⬇️ Veusz (.vsz)',
+                    generate_veusz_vsz_jv(records_classified, jv_groups, family_map, family_colors, cfg),
+                    'champion_jv.vsz',
+                    'text/plain',
+                    use_container_width=True,
+                )
             plt.close(fig_jv)
 
     elif jv_mode == '선택 그룹 전체 픽셀 J-V 그리드':
@@ -685,10 +866,10 @@ with tab2:
             gg1, gg2, gg3, gg4 = st.columns(4)
             with gg1:
                 g_xmin_s = st.text_input('X min (V)', value='-0.10', key='g_xmin')
-                g_xmax_s = st.text_input('X max (V)', value='1.18', key='g_xmax')
+                g_xmax_s = st.text_input('X max (V)', value='1.25', key='g_xmax')
             with gg2:
                 g_ymin_s = st.text_input('Y min (mA/cm²)', value='-4.0', key='g_ymin')
-                g_ymax_s = st.text_input('Y max (mA/cm²)', value='26.5', key='g_ymax')
+                g_ymax_s = st.text_input('Y max (mA/cm²)', value='28.0', key='g_ymax')
             with gg3:
                 g_show_leg = st.checkbox('서브플롯 범례 표시', value=bool(cfg.get('show_legend', True)), key='g_show_leg')
                 inner_locs = [l for l in LEGEND_LOCATIONS if not l.startswith('outside')]
@@ -785,9 +966,9 @@ with tab2:
         plt.close(fig_rsh)
 
 # ------------------------------------------------------------------------------
-# TAB 3: SUMMARY TABLE & EXCEL EXPORT
+# TAB 4: SUMMARY TABLE + ORIGIN WIDE EXCEL + VEUSZ (.vsz)
 # ------------------------------------------------------------------------------
-with tab3:
+with tab_tbl:
     st.subheader(f'카테고리별 요약 통계 ({scan_choice} Scan)')
     sum_rows = []
     for idx, g in enumerate(selected_groups, 1):
@@ -797,6 +978,7 @@ with tab3:
             'Category': g,
             'Family': family_map[g],
             'n': len(sub),
+            'PO Range': f"{int(sub['Processing_Order'].min())}~{int(sub['Processing_Order'].max())}" if not sub.empty else '',
             'PCE Mean (%)': round(sub['PCE'].mean(), 2),
             'PCE SD (%)': round(sub['PCE'].std(), 2),
             'PCE Max (%)': round(sub['PCE'].max(), 2),
@@ -811,36 +993,42 @@ with tab3:
     sdf = pd.DataFrame(sum_rows)
     st.dataframe(sdf, hide_index=True, use_container_width=True)
 
-    pix_cols = ['group', 'family', 'cell', 'file', 'time_str', 'PCE', 'Jsc', 'Voc', 'FF', 'Rs', 'Rsh', 'HI_pct', 'glitch']
-    pix_df = df_clean[df_clean['group'].isin(selected_groups)][pix_cols].copy()
+    st.markdown('### 📦 OriginPro / Veusz / Excel 통합 내보내기')
+    wide_xl_bytes = generate_origin_wide_excel(
+        df_all=df_classified,
+        ordered_groups=selected_groups,
+        clamp_shorted=clamp_shorted,
+        omit_ff_over_100=omit_ff100,
+    )
+    vsz_bp_bytes = generate_veusz_vsz_boxplot(df_clean, selected_groups, family_map, family_colors, cfg)
 
-    xl_buf = io.BytesIO()
-    try:
-        with pd.ExcelWriter(xl_buf, engine='openpyxl') as writer:
-            sdf.to_excel(writer, sheet_name='Summary', index=False)
-            pix_df.to_excel(writer, sheet_name='All_Pixels', index=False)
-        xl_bytes = xl_buf.getvalue()
-    except Exception:
-        xl_bytes = None
-
-    ec1, ec2 = st.columns(2)
+    ec1, ec2, ec3 = st.columns(3)
     with ec1:
         st.download_button(
-            '⬇️ 요약 CSV 다운로드',
+            '⬇️ Origin/Veusz 통합 Excel (.xlsx) [RS/FS Wide + 전체표]',
+            data=wide_xl_bytes,
+            file_name='Solar_Cell_Results_and_Origin_Wide.xlsx',
+            mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            use_container_width=True,
+        )
+    with ec2:
+        st.download_button(
+            '⬇️ Veusz 네이티브 프로젝트 (.vsz) [4패널 Boxplot]',
+            data=vsz_bp_bytes,
+            file_name=f'jv_boxplot_{scan_key}.vsz',
+            mime='text/plain',
+            use_container_width=True,
+        )
+    with ec3:
+        st.download_button(
+            '⬇️ 요약 통계 CSV',
             data=sdf.to_csv(index=False).encode('utf-8-sig'),
             file_name=f'jv_summary_{scan_key}.csv',
             mime='text/csv',
             use_container_width=True,
         )
-    with ec2:
-        if xl_bytes is not None:
-            st.download_button(
-                '⬇️ 통합 Excel (.xlsx) 다운로드 (Summary + All Pixels)',
-                data=xl_bytes,
-                file_name=f'jv_analysis_{scan_key}.xlsx',
-                mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                use_container_width=True,
-            )
 
-    st.subheader('개별 픽셀 상세 & 이상치 플래그')
+    st.subheader('전체 측정 순서(Processing Order) 픽셀 상세')
+    pix_cols = ['Processing_Order', 'group', 'family', 'cell', 'file', 'time_str', 'scan_rate', 'PCE', 'Jsc', 'Voc', 'FF', 'Rs', 'Rsh', 'HI_pct', 'glitch']
+    pix_df = df_clean[df_clean['group'].isin(selected_groups)].sort_values('Processing_Order')[pix_cols].copy()
     st.dataframe(pix_df, hide_index=True, use_container_width=True)
