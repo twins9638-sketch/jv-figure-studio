@@ -1,0 +1,534 @@
+"""Publication-grade Matplotlib renderers for JV Figure Studio."""
+import io
+from typing import Dict, List, Any, Optional, Tuple
+import numpy as np
+import pandas as pd
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from matplotlib.ticker import AutoMinorLocator
+
+from presets import hex_to_pastel
+
+
+def apply_rc_style(cfg: Dict[str, Any]) -> None:
+    """Apply global Matplotlib rcParams from style config dictionary."""
+    font = cfg.get('font_family', 'Arial')
+    fallback = [font, 'Arial', 'DejaVu Sans', 'Malgun Gothic']
+    # Deduplicate preserving order
+    seen = set()
+    font_list = [f for f in fallback if not (f in seen or seen.add(f))]
+
+    plt.rcParams.update({
+        'font.family': 'serif' if 'Times' in font else 'sans-serif',
+        'font.sans-serif': font_list,
+        'font.serif': font_list,
+        'axes.edgecolor': '#111827',
+        'axes.linewidth': float(cfg.get('spine_width', 1.0)),
+        'xtick.direction': cfg.get('tick_direction', 'out'),
+        'ytick.direction': cfg.get('tick_direction', 'out'),
+        'xtick.major.width': float(cfg.get('spine_width', 1.0)) * 0.9,
+        'ytick.major.width': float(cfg.get('spine_width', 1.0)) * 0.9,
+        'xtick.major.size': float(cfg.get('tick_length', 4.5)),
+        'ytick.major.size': float(cfg.get('tick_length', 4.5)),
+        'xtick.minor.size': float(cfg.get('tick_length', 4.5)) * 0.55,
+        'ytick.minor.size': float(cfg.get('tick_length', 4.5)) * 0.55,
+        'grid.color': '#CBD5E1',
+        'grid.linestyle': cfg.get('grid_style', '--'),
+        'grid.linewidth': 0.65,
+        'figure.facecolor': cfg.get('fig_bg', '#FFFFFF'),
+        'savefig.facecolor': cfg.get('fig_bg', '#FFFFFF'),
+        'svg.fonttype': 'none',  # Keep text editable as real text in Illustrator / Inkscape / PPT!
+        'pdf.fonttype': 42,      # TrueType editable fonts in PDF
+    })
+
+
+def style_axis_frame(ax, cfg: Dict[str, Any], minor_x: bool = False, minor_y: bool = True) -> None:
+    """Apply boxed vs open spines, tick direction, minor ticks, and grid."""
+    boxed = bool(cfg.get('boxed_spines', False))
+    sw = float(cfg.get('spine_width', 1.0))
+    for side in ('top', 'right', 'bottom', 'left'):
+        ax.spines[side].set_linewidth(sw)
+        ax.spines[side].set_color('#111827')
+    ax.spines['top'].set_visible(boxed)
+    ax.spines['right'].set_visible(boxed)
+
+    tdir = cfg.get('tick_direction', 'out')
+    ax.tick_params(
+        axis='both',
+        which='both',
+        direction=tdir,
+        top=boxed,
+        right=boxed,
+        labelsize=float(cfg.get('tick_label_size', 10.0)),
+        colors='#111827',
+    )
+
+    if cfg.get('minor_ticks', False):
+        if minor_y:
+            ax.yaxis.set_minor_locator(AutoMinorLocator(2))
+        if minor_x:
+            ax.xaxis.set_minor_locator(AutoMinorLocator(2))
+
+    if cfg.get('show_grid', True):
+        ax.grid(True, axis='y', alpha=float(cfg.get('grid_alpha', 0.5)), zorder=1)
+        ax.set_axisbelow(True)
+    else:
+        ax.grid(False)
+
+
+def fig_to_bytes(fig: plt.Figure, fmt: str = 'png', dpi: int = 300) -> bytes:
+    """Serialize a Matplotlib figure to PNG, SVG, or PDF bytes."""
+    buf = io.BytesIO()
+    fig.savefig(buf, format=fmt, dpi=dpi, bbox_inches='tight', facecolor=fig.get_facecolor())
+    buf.seek(0)
+    return buf.read()
+
+
+def compute_family_blocks(ordered_groups: List[str], family_map: Dict[str, str]) -> List[Tuple[str, float, float]]:
+    """Group contiguous x positions (1-based) that share the same molecule family."""
+    blocks = []
+    if not ordered_groups:
+        return blocks
+    start = 0
+    cur_fam = family_map[ordered_groups[0]]
+    for i in range(1, len(ordered_groups)):
+        f = family_map[ordered_groups[i]]
+        if f != cur_fam:
+            blocks.append((cur_fam, start + 0.5, i + 0.5))
+            start = i
+            cur_fam = f
+    blocks.append((cur_fam, start + 0.5, len(ordered_groups) + 0.5))
+    return blocks
+
+
+def render_boxplot_figure(
+    df: pd.DataFrame,
+    ordered_groups: List[str],
+    group_labels: Dict[str, str],
+    family_map: Dict[str, str],
+    family_colors: Dict[str, str],
+    cfg: Dict[str, Any],
+    layout: str = '4x1',
+    fig_size: Tuple[float, float] = (15.0, 13.0),
+    title: str = '',
+    xlabel: str = '',
+    y_labels: Optional[Dict[str, str]] = None,
+    y_limits: Optional[Dict[str, Tuple[Optional[float], Optional[float]]]] = None,
+    show_ohmic_25: bool = False,
+    callout_mode: str = 'best_per_family',  # 'all', 'best_per_family', 'none'
+    footnote: str = '',
+) -> plt.Figure:
+    """Render 4-panel (PCE, Jsc, Voc, FF) publication boxplot figure."""
+    apply_rc_style(cfg)
+
+    weight = 'bold' if cfg.get('bold_labels', True) else 'normal'
+    if y_labels is None:
+        y_labels = {
+            'PCE': 'PCE (%)',
+            'Jsc': 'Jsc (mA/cm²)',
+            'Voc': 'Voc (V)',
+            'FF': 'FF (%)',
+        }
+    formats = {'PCE': '{:.2f}%', 'Jsc': '{:.2f}', 'Voc': '{:.3f} V', 'FF': '{:.1f}%'}
+    panel_letters = ['A', 'B', 'C', 'D']
+    metric_keys = ['PCE', 'Jsc', 'Voc', 'FF']
+
+    if layout == '2x2':
+        fig, axes = plt.subplots(2, 2, figsize=fig_size, dpi=150)
+        axes_flat = axes.flatten()
+    else:
+        fig, axes = plt.subplots(4, 1, figsize=fig_size, sharex=True, dpi=150)
+        axes_flat = list(axes)
+
+    positions = np.arange(1, len(ordered_groups) + 1)
+    blocks = compute_family_blocks(ordered_groups, family_map)
+    rng = np.random.default_rng(42)
+
+    # Identify best group index per family (by mean PCE) for 'best_per_family' callouts
+    best_by_fam: Dict[str, int] = {}
+    for idx_g, g in enumerate(ordered_groups):
+        fam = family_map[g]
+        vals = df.loc[df['group'] == g, 'PCE'].dropna().values
+        score = float(np.mean(vals)) if len(vals) > 0 else -1.0
+        if fam not in best_by_fam:
+            best_by_fam[fam] = (idx_g, score)
+        elif score > best_by_fam[fam][1]:
+            best_by_fam[fam] = (idx_g, score)
+    best_indices = {v[0] for v in best_by_fam.values()}
+
+    for p_idx, mkey in enumerate(metric_keys):
+        ax = axes_flat[p_idx]
+        style_axis_frame(ax, cfg, minor_x=False, minor_y=True)
+
+        # Background shading & dividers
+        for fam, x0, x1 in blocks:
+            c = family_colors.get(fam, '#334155')
+            if cfg.get('show_bg_shading', True):
+                ax.axvspan(x0, x1, color=hex_to_pastel(c, 0.89), alpha=float(cfg.get('bg_alpha', 0.6)), zorder=0)
+            if cfg.get('show_dividers', True) and x0 > 0.5:
+                ax.axvline(x0, color='#94A3B8', linestyle='-', linewidth=0.85, alpha=0.8, zorder=1)
+
+        data_list = [df.loc[df['group'] == g, mkey].dropna().values for g in ordered_groups]
+
+        bp = ax.boxplot(
+            data_list,
+            positions=positions,
+            widths=float(cfg.get('box_width', 0.50)),
+            patch_artist=True,
+            showfliers=False,
+            medianprops=dict(color=cfg.get('median_color', '#111827'), linewidth=float(cfg.get('median_lw', 1.8))),
+            whiskerprops=dict(color='#475569', linewidth=float(cfg.get('whisker_lw', 1.1))),
+            capprops=dict(color='#475569', linewidth=float(cfg.get('whisker_lw', 1.1))),
+            boxprops=dict(linewidth=float(cfg.get('box_lw', 1.1))),
+            zorder=3,
+        )
+
+        all_vals_flat = []
+        for i, (patch, g, vals) in enumerate(zip(bp['boxes'], ordered_groups, data_list)):
+            fam = family_map[g]
+            c = family_colors.get(fam, '#334155')
+            patch.set_facecolor(c)
+            patch.set_alpha(float(cfg.get('box_alpha', 0.30)))
+            patch.set_edgecolor(c)
+            if len(vals) > 0:
+                all_vals_flat.extend(vals.tolist())
+                if cfg.get('show_points', True):
+                    jit = float(cfg.get('point_jitter', 0.13))
+                    jitter = rng.uniform(-jit, jit, size=len(vals)) if jit > 0 else np.zeros(len(vals))
+                    ax.scatter(
+                        np.full(len(vals), positions[i]) + jitter,
+                        vals,
+                        color=c,
+                        edgecolors=cfg.get('point_edgecolor', '#FFFFFF'),
+                        linewidths=0.65,
+                        s=float(cfg.get('point_size', 38)),
+                        alpha=float(cfg.get('point_alpha', 0.92)),
+                        zorder=5,
+                    )
+                if cfg.get('show_mean', True):
+                    ax.scatter(
+                        [positions[i]],
+                        [float(np.mean(vals))],
+                        marker=cfg.get('mean_marker', 'D'),
+                        s=float(cfg.get('mean_size', 30)),
+                        facecolor='white',
+                        edgecolor='#111827',
+                        linewidth=0.95,
+                        zorder=6,
+                    )
+
+        # Auto or user Y limits
+        ymin_u, ymax_u = (None, None)
+        if y_limits and mkey in y_limits:
+            ymin_u, ymax_u = y_limits[mkey]
+
+        if all_vals_flat:
+            dmin, dmax = float(np.min(all_vals_flat)), float(np.max(all_vals_flat))
+            span = max(dmax - dmin, 1e-3)
+            auto_min = min(0.0, dmin) - span * 0.06
+            headroom = 0.24 if (cfg.get('show_callouts', True) and callout_mode != 'none') else 0.12
+            auto_max = dmax + span * headroom
+        else:
+            auto_min, auto_max = 0.0, 1.0
+
+        yl0 = ymin_u if ymin_u is not None else auto_min
+        yl1 = ymax_u if ymax_u is not None else auto_max
+        ax.set_ylim(yl0, yl1)
+
+        # Optional callout badges (on PCE for 4x1, or all 4 panels for 2x2)
+        if cfg.get('show_callouts', True) and callout_mode != 'none':
+            should_label_panel = (layout == '2x2') or (mkey == 'PCE')
+            if should_label_panel:
+                y_pad = (yl1 - yl0) * 0.035
+                for i, (g, vals) in enumerate(zip(ordered_groups, data_list)):
+                    if len(vals) == 0:
+                        continue
+                    if callout_mode == 'best_per_family' and i not in best_indices:
+                        continue
+                    c = family_colors.get(family_map[g], '#334155')
+                    mx, mn = float(np.max(vals)), float(np.mean(vals))
+                    txt = f"max {formats[mkey].format(mx)}\n(avg {formats[mkey].format(mn)})"
+                    ax.text(
+                        positions[i],
+                        min(mx + y_pad, yl1 - (yl1 - yl0) * 0.13),
+                        txt,
+                        ha='center',
+                        va='bottom',
+                        fontsize=float(cfg.get('annot_size', 8.0)),
+                        fontweight='bold',
+                        color=c,
+                        bbox=dict(boxstyle='round,pad=0.18', fc='white', ec=c, lw=0.65, alpha=0.90),
+                        zorder=7,
+                    )
+
+        # Ohmic FF = 25% reference line
+        if mkey == 'FF' and show_ohmic_25:
+            ax.axhline(25.0, color='#DC2626', linestyle=':', linewidth=1.2, zorder=2)
+            ax.text(
+                0.55, 25.0 + (yl1 - yl0) * 0.02, 'Ohmic limit (FF = 25%)',
+                ha='left', va='bottom', fontsize=float(cfg.get('annot_size', 8.0)),
+                color='#B91C1C', style='italic', fontweight='bold'
+            )
+
+        ax.set_ylabel(y_labels.get(mkey, mkey), fontsize=float(cfg.get('axis_label_size', 11.5)), fontweight=weight, color='#111827')
+        ax.set_xlim(0.42, len(ordered_groups) + 0.58)
+
+        # Panel letter
+        x_pan = -0.055 if layout == '4x1' else -0.12
+        ax.text(
+            x_pan, 1.04, panel_letters[p_idx], transform=ax.transAxes,
+            fontsize=float(cfg.get('title_size', 14.0)), fontweight='bold', color='#0F172A', va='top'
+        )
+
+        # Family header banners above Panel A (in 4x1 mode when multiple families exist)
+        if layout == '4x1' and p_idx == 0 and len(blocks) > 1:
+            for fam, x0, x1 in blocks:
+                xm = 0.5 * (x0 + x1)
+                c = family_colors.get(fam, '#334155')
+                ax.text(
+                    xm, 1.04, fam, transform=ax.get_xaxis_transform(),
+                    ha='center', va='bottom',
+                    fontsize=float(cfg.get('header_size', 9.2)),
+                    fontweight='bold', color=c,
+                )
+
+        # X tick labels
+        if layout == '2x2' or p_idx == 3:
+            ax.set_xticks(positions)
+            xlabels = [group_labels.get(g, g) for g in ordered_groups]
+            rot = int(cfg.get('xtick_rotation', 0))
+            ha_rot = 'right' if rot > 15 else 'center'
+            ax.set_xticklabels(
+                xlabels,
+                fontsize=float(cfg.get('tick_label_size', 9.5)),
+                fontweight=weight,
+                color='#1E293B',
+                rotation=rot,
+                ha=ha_rot,
+            )
+
+    # Legend on first/second panel
+    legend_handles = []
+    if cfg.get('show_points', True):
+        legend_handles.append(
+            plt.Line2D([0], [0], marker='o', color='w', label='Individual pixel',
+                       markerfacecolor='#475569', markeredgecolor='white', markersize=7)
+        )
+    if cfg.get('show_mean', True):
+        legend_handles.append(
+            plt.Line2D([0], [0], marker=cfg.get('mean_marker', 'D'), color='w', label='Mean',
+                       markerfacecolor='white', markeredgecolor='#111827', markersize=6)
+        )
+    legend_handles.append(
+        plt.Line2D([0], [0], color=cfg.get('median_color', '#111827'), lw=float(cfg.get('median_lw', 1.8)), label='Median (IQR)')
+    )
+    leg_ax = axes_flat[1] if layout == '4x1' else axes_flat[0]
+    leg_ax.legend(
+        handles=legend_handles,
+        loc='upper right',
+        frameon=True,
+        facecolor='white',
+        edgecolor='#CBD5E1',
+        fontsize=float(cfg.get('legend_size', 8.5)),
+        ncol=3 if layout == '4x1' else 1,
+    )
+
+    if xlabel and layout == '4x1':
+        axes_flat[-1].set_xlabel(xlabel, fontsize=float(cfg.get('axis_label_size', 11.0)), fontweight=weight, labelpad=10, color='#111827')
+
+    if title:
+        fig.suptitle(title, fontsize=float(cfg.get('title_size', 14.0)), fontweight='bold', y=0.992, color='#0F172A')
+
+    if footnote:
+        fig.text(0.5, 0.004, footnote, ha='center', fontsize=max(7.2, float(cfg.get('annot_size', 8.0)) - 0.3), color='#475569')
+
+    top_rect = 0.945 if (layout == '4x1' and len(blocks) > 1) else 0.96
+    bot_rect = 0.022 if footnote else 0.01
+    fig.tight_layout(rect=[0.015, bot_rect, 0.995, top_rect])
+    return fig
+
+
+def render_champion_jv_figure(
+    records: List[Dict[str, Any]],
+    selected_groups: List[str],
+    group_labels: Dict[str, str],
+    family_map: Dict[str, str],
+    family_colors: Dict[str, str],
+    cfg: Dict[str, Any],
+    fig_size: Tuple[float, float] = (8.0, 5.8),
+    title: str = 'Champion J-V Curves',
+    show_forward: bool = True,
+    xlim: Tuple[float, float] = (-0.1, 1.18),
+    ylim: Tuple[float, float] = (-3.0, 26.5),
+    legend_loc: str = 'upper right',
+) -> plt.Figure:
+    """Render overlay of Champion J-V curves (Reverse solid, optional Forward dashed)."""
+    apply_rc_style(cfg)
+    weight = 'bold' if cfg.get('bold_labels', True) else 'normal'
+
+    fig, ax = plt.subplots(figsize=fig_size, dpi=150)
+    style_axis_frame(ax, cfg, minor_x=True, minor_y=True)
+
+    # Distinct line styles if multiple groups share a family
+    fam_count: Dict[str, int] = {}
+    ls_cycle = ['-', '-.', ':', (0, (5, 2, 1, 2))]
+
+    for g in selected_groups:
+        sub = [r for r in records if r['group'] == g]
+        if not sub:
+            continue
+        # Pick best valid Reverse PCE pixel (penalize probe-drop FF > 100)
+        best = max(sub, key=lambda r: r['rev']['PCE'] - (100.0 if r['rev']['FF'] > 100.0 else 0.0))
+        fam = family_map.get(g, g)
+        c = family_colors.get(fam, '#1E293B')
+        k = fam_count.get(fam, 0)
+        fam_count[fam] = k + 1
+        ls = ls_cycle[k % len(ls_cycle)]
+
+        clean_name = group_labels.get(g, g).replace('\n', ' ')
+        lbl = f"{clean_name} (Rev {best['rev']['PCE']:.2f}%)"
+        if show_forward:
+            lbl = f"{clean_name} (Rev {best['rev']['PCE']:.2f}% / Fwd {best['fwd']['PCE']:.2f}%)"
+
+        lw = float(cfg.get('jv_lw', 2.1))
+        ax.plot(best['rev_V'], best['rev_J'], linestyle=ls, color=c, lw=lw, label=lbl)
+        if show_forward:
+            ax.plot(best['fwd_V'], best['fwd_J'], linestyle='--', color=c, lw=max(1.0, lw * 0.62), alpha=float(cfg.get('jv_fwd_alpha', 0.6)))
+
+    ax.axhline(0, color='#334155', lw=0.8)
+    ax.axvline(0, color='#334155', lw=0.8)
+    ax.set_xlim(*xlim)
+    ax.set_ylim(*ylim)
+    ax.set_xlabel('Voltage (V)', fontsize=float(cfg.get('axis_label_size', 11.5)), fontweight=weight)
+    ax.set_ylabel('Current Density (mA/cm²)', fontsize=float(cfg.get('axis_label_size', 11.5)), fontweight=weight)
+    if title:
+        ax.set_title(title, fontsize=float(cfg.get('title_size', 13.5)), fontweight='bold', pad=10)
+    ax.legend(fontsize=float(cfg.get('legend_size', 8.5)), loc=legend_loc, frameon=True, facecolor='white', framealpha=0.92)
+    if show_forward:
+        ax.text(
+            0.025, 0.04, 'Solid = Reverse scan\nDashed = Forward scan',
+            transform=ax.transAxes, fontsize=float(cfg.get('annot_size', 8.0)),
+            color='#475569', bbox=dict(boxstyle='round,pad=0.25', fc='#F8FAFC', ec='#CBD5E1')
+        )
+
+    fig.tight_layout()
+    return fig
+
+
+def render_all_jv_grid_figure(
+    records: List[Dict[str, Any]],
+    ordered_groups: List[str],
+    family_map: Dict[str, str],
+    family_colors: Dict[str, str],
+    cfg: Dict[str, Any],
+    ncols: int = 4,
+    show_forward: bool = True,
+    xlim: Tuple[float, float] = (-0.1, 1.18),
+    ylim: Tuple[float, float] = (-4.0, 26.5),
+    title: str = 'Individual Pixel J-V Curves by Group',
+) -> plt.Figure:
+    """Render multi-panel grid of all individual pixel J-V curves."""
+    apply_rc_style(cfg)
+    n = len(ordered_groups)
+    ncols = max(1, min(ncols, n))
+    nrows = int(np.ceil(n / ncols))
+
+    fig, axes = plt.subplots(nrows, ncols, figsize=(4.2 * ncols, 3.4 * nrows), dpi=130)
+    axes_flat = np.atleast_1d(axes).flatten()
+    pix_palette = ['#1E293B', '#0072B2', '#009E73', '#D55E00', '#CC79A7', '#56B4E9', '#E69F00', '#64748B', '#0F766E', '#9333EA']
+
+    for idx, g in enumerate(ordered_groups):
+        ax = axes_flat[idx]
+        style_axis_frame(ax, cfg, minor_x=False, minor_y=False)
+        sub = sorted([r for r in records if r['group'] == g], key=lambda x: x['mtime'])
+        fam = family_map.get(g, g)
+        fc = family_colors.get(fam, '#1E293B')
+        if cfg.get('show_bg_shading', True):
+            ax.set_facecolor(hex_to_pastel(fc, 0.92))
+
+        lw = max(1.0, float(cfg.get('jv_lw', 2.0)) * 0.72)
+        for ci, r in enumerate(sub):
+            c = pix_palette[ci % len(pix_palette)]
+            lbl = f"{r['cell']} ({r['rev']['PCE']:.2f}%)"
+            ax.plot(r['rev_V'], r['rev_J'], '-', color=c, lw=lw, alpha=0.92, label=lbl)
+            if show_forward:
+                ax.plot(r['fwd_V'], r['fwd_J'], '--', color=c, lw=lw * 0.65, alpha=0.55)
+
+        ax.axhline(0, color='#334155', lw=0.7)
+        ax.axvline(0, color='#334155', lw=0.7)
+        ax.set_xlim(*xlim)
+        ax.set_ylim(*ylim)
+        ax.set_title(f'{idx + 1}. {g}', fontsize=float(cfg.get('header_size', 9.5)), fontweight='bold', color=fc)
+        ax.set_xlabel('Voltage (V)', fontsize=max(7.5, float(cfg.get('tick_label_size', 9.0)) - 0.5))
+        ax.set_ylabel('J (mA/cm²)', fontsize=max(7.5, float(cfg.get('tick_label_size', 9.0)) - 0.5))
+        if len(sub) <= 6:
+            ax.legend(fontsize=max(6.5, float(cfg.get('annot_size', 7.5)) - 0.8), loc='upper right', frameon=True, framealpha=0.85)
+
+    for k in range(n, len(axes_flat)):
+        axes_flat[k].axis('off')
+
+    if title:
+        fig.suptitle(title, fontsize=float(cfg.get('title_size', 14.0)), fontweight='bold', y=0.992)
+    fig.tight_layout(rect=[0, 0, 1, 0.965])
+    return fig
+
+
+def render_rsh_voc_figure(
+    df: pd.DataFrame,
+    ordered_groups: List[str],
+    family_map: Dict[str, str],
+    family_colors: Dict[str, str],
+    cfg: Dict[str, Any],
+    fig_size: Tuple[float, float] = (8.0, 5.5),
+    shunt_threshold: float = 30.0,
+    title: str = 'Shunt Resistance (Rsh) vs. Voc Diagnostic',
+) -> plt.Figure:
+    """Render log-scale Rsh vs Voc scatter plot across families."""
+    apply_rc_style(cfg)
+    weight = 'bold' if cfg.get('bold_labels', True) else 'normal'
+
+    fig, ax = plt.subplots(figsize=fig_size, dpi=150)
+    style_axis_frame(ax, cfg, minor_x=False, minor_y=True)
+
+    sub_all = df[df['group'].isin(ordered_groups)].copy()
+    seen_fams = []
+    for g in ordered_groups:
+        f = family_map[g]
+        if f not in seen_fams:
+            seen_fams.append(f)
+
+    for fam in seen_fams:
+        f_groups = [g for g in ordered_groups if family_map[g] == fam]
+        sub = sub_all[(sub_all['group'].isin(f_groups)) & (sub_all['Rsh'] > 0.5) & (sub_all['Rsh'] < 1e5)]
+        if sub.empty:
+            continue
+        ax.scatter(
+            sub['Rsh'],
+            sub['Voc'],
+            color=family_colors.get(fam, '#334155'),
+            s=float(cfg.get('point_size', 42)) * 1.35,
+            alpha=float(cfg.get('point_alpha', 0.9)),
+            edgecolors='white',
+            linewidth=0.7,
+            label=fam,
+            zorder=5,
+        )
+
+    ax.set_xscale('log')
+    if shunt_threshold > 0:
+        ax.axvline(shunt_threshold, color='#DC2626', linestyle=':', lw=1.3, zorder=2)
+        ax.text(
+            shunt_threshold * 0.85, 0.92, f'Shunt cutoff\n({shunt_threshold:.0f} Ω·cm²)',
+            transform=ax.get_xaxis_transform(), ha='right', va='top',
+            fontsize=float(cfg.get('annot_size', 8.0)), color='#B91C1C', fontweight='bold'
+        )
+
+    ax.set_xlabel('Estimated Shunt Resistance near 0 V, Rsh (Ω·cm², log scale)', fontsize=float(cfg.get('axis_label_size', 11.0)), fontweight=weight)
+    ax.set_ylabel('Open-Circuit Voltage, Voc (V)', fontsize=float(cfg.get('axis_label_size', 11.0)), fontweight=weight)
+    if title:
+        ax.set_title(title, fontsize=float(cfg.get('title_size', 13.0)), fontweight='bold', pad=10)
+    ax.grid(True, which='both', alpha=0.4)
+    ax.legend(fontsize=float(cfg.get('legend_size', 8.5)), loc='lower right', frameon=True, facecolor='white')
+    fig.tight_layout()
+    return fig
